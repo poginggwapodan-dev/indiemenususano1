@@ -1,0 +1,368 @@
+  local MX, MY, MW = 40, 80, 480
+  local BNR_H, HDR_H, ITEM_H, FOOT_H, TAB_H, PAD_L = 100, 34, 32, 26, 34, 14
+  local font_size_label, font_size_tab, font_size_foot, font_size_bnr = 14, 13, 12, 32
+  local MAX_VISIBLE_ITEMS = 10 
+
+  local function rgb(r,g,b,a) return r/255, g/255, b/255, (a or 255)/255 end
+
+  local C = {
+    bg = {rgb(18, 18, 20, 250)},
+    header = {rgb(12, 12, 14, 255)}, 
+    row_norm = {rgb(18, 18, 20)}, 
+    row_sel = {rgb(28, 68, 180, 200)}, 
+    row_hover = {rgb(24, 24, 28)}, 
+    text_white = {rgb(230, 232, 240)}, 
+    text_dim = {rgb(140, 142, 155)}, 
+    text_value = {rgb(140, 175, 255)}, 
+    accent = {rgb(52, 120, 240)}, 
+    sep = {rgb(38, 38, 44)}, 
+    footer_bg = {rgb(10, 10, 12)}, 
+    tab_active = {rgb(22, 22, 26)}, 
+    tab_norm = {rgb(14, 14, 16)}, 
+    toggle_bg = {rgb(45, 45, 50)},
+    toggle_on = {rgb(52, 120, 240)}, 
+    toggle_off = {rgb(70, 70, 80)}, 
+    search_icon = {rgb(160, 160, 175)} 
+  }
+
+  local menuOpen = false
+  local activePage = "main"
+  local selectedIdx = 1
+  local scrollOffset = 0 
+  local lastKey = {}
+  local targetPlayer = nil
+  local isSpectating = false
+
+  -- Key handler na may debounce
+  local function keyPressed(vk)
+    local _, pressed = Susano.GetAsyncKeyState(vk)
+    if not pressed then return false end
+    local now = GetGameTimer()
+    if (now - (lastKey[vk] or 0)) < 130 then return false end
+    lastKey[vk] = now
+    return true
+  end
+
+  local function rect(x, y, w, h, col) 
+    Susano.DrawRectFilled(x, y, w, h, col[1], col[2], col[3], col[4] or 1, 0) 
+  end
+
+  local function text(x, y, str, size, col) 
+    Susano.DrawText(x, y, str, size, col[1], col[2], col[3], col[4] or 1) 
+  end
+
+  local pages = {
+    Self = { 
+      items = {
+        { label = "Godmode", type = "toggle", on = false },
+        { label = "Anti-Shoot (Head)", type = "toggle", on = false },
+        { label = "Refill Health", type = "button" },
+        { label = "Refill Armor", type = "button" },
+      } 
+    },
+    Player = { items = {} },
+    Troll = { 
+      items = {
+        { label = "Scan Players (F8)", type = "button" }
+      } 
+    }, 
+    Settings = { items = {} },
+    PlayerOptions = { items = {
+      { label = "SPECTATE WAG MONA GAMITIN", type = "toggle", on = false },
+      { label = "Force Dance", type = "button" },
+      { label = "Launch Player", type = "button" },
+      { label = "Launch Player V2", type = "button" },
+    }}
+  }
+
+  local function getNearbyPlayers()
+    local players = {}
+    local localPed = PlayerPedId()
+    for _, id in ipairs(GetActivePlayers()) do
+      local ped = GetPlayerPed(id)
+      if ped ~= localPed then
+        local srvId = GetPlayerServerId(id)
+        table.insert(players, { label = "ID: " .. srvId .. " | " .. GetPlayerName(id), id = id, srvId = srvId })
+      end
+    end
+    return players
+  end
+
+  local function RequestNetworkControl(entity)
+      local ticks = 0
+      if DoesEntityExist(entity) then
+          while not NetworkHasControlOfEntity(entity) and ticks < 25 do
+              NetworkRequestControlOfEntity(entity)
+              ticks = ticks + 1
+              Wait(10)
+          end
+      end
+      return NetworkHasControlOfEntity(entity)
+  end
+
+  -- NEW BYPASS LAUNCH METHOD (TELEPORT + FORCE)
+  local function LaunchPlayerBypass(targetId)
+      local targetPed = GetPlayerPed(GetPlayerFromServerId(targetId))
+      local myPed = PlayerPedId()
+
+      if DoesEntityExist(targetPed) and targetPed ~= myPed then
+          local originalCoords = GetEntityCoords(myPed)
+          local targetCoords = GetEntityCoords(targetPed)
+
+          -- Invisible TP to target to gain control
+          SetEntityVisible(myPed, false, false)
+          SetEntityCollision(myPed, false, false)
+          SetEntityCoords(myPed, targetCoords.x, targetCoords.y, targetCoords.z - 1.0, false, false, false, false)
+          Wait(200)
+
+          if RequestNetworkControl(targetPed) then
+              -- Reset physics state
+              FreezeEntityPosition(targetPed, true)
+              Wait(50)
+              FreezeEntityPosition(targetPed, false)
+              
+              -- High impulse launch
+              ApplyForceToEntity(targetPed, 1, 0.0, 0.0, 8000.0, 0.0, 0.0, 0.0, 0, false, true, true, false, true)
+              SetEntityVelocity(targetPed, 0.0, 0.0, 200.0)
+          end
+
+          -- Return to original position
+          SetEntityCoords(myPed, originalCoords.x, originalCoords.y, originalCoords.z, false, false, false, false)
+          SetEntityVisible(myPed, true, false)
+          SetEntityCollision(myPed, true, true)
+      end
+  end
+
+  local function runCheats()
+    local p = PlayerPedId()
+    local pid = PlayerId()
+    
+    if pages.Self.items[1].on then 
+      SetEntityInvincible(p, true)
+      SetPlayerInvincible(pid, true)
+      SetEntityCanBeDamaged(p, false)
+      if GetEntityHealth(p) < 200 then SetEntityHealth(p, 200) end
+    else
+      SetEntityInvincible(p, false)
+      SetPlayerInvincible(pid, false)
+      SetEntityCanBeDamaged(p, true)
+    end
+
+    if pages.Self.items[2].on then
+      for _, player in ipairs(GetActivePlayers()) do
+        local otherPed = GetPlayerPed(player)
+        if otherPed ~= p then
+          local isAiming, targetEnt = GetEntityPlayerIsFreeAimingAt(player)
+          if isAiming and targetEnt == p then
+              local weapon = GetSelectedPedWeapon(otherPed)
+              SetAmmoInClip(otherPed, weapon, 0) 
+              DisableControlAction(0, 24, true) 
+              if IsControlPressed(0, 24) or IsDisabledControlPressed(0, 24) then
+                  ClearPedTasksImmediately(otherPed) 
+              end
+          end
+        end
+      end
+    end
+
+    if isSpectating and targetPlayer then
+      local tPed = GetPlayerPed(targetPlayer)
+      if DoesEntityExist(tPed) then 
+          local targetCoords = GetEntityCoords(tPed)
+          if not NetworkIsInSpectatorMode() then
+              NetworkSetInSpectatorMode(true, tPed)
+          end
+          SetEntityCoords(p, targetCoords.x, targetCoords.y, targetCoords.z + 5.0, false, false, false, false)
+          FreezeEntityPosition(p, true)
+          SetEntityVisible(p, false, false)
+          SetEntityCollision(p, false, false)
+      end
+    else
+      if NetworkIsInSpectatorMode() then
+          NetworkSetInSpectatorMode(false, p)
+          FreezeEntityPosition(p, false)
+          SetEntityVisible(p, true, false)
+          SetEntityCollision(p, true, true)
+          ResetEntityAlpha(p)
+      end
+    end
+  end
+
+  local function handleInput()
+    if keyPressed(0x2D) then 
+      menuOpen = not menuOpen
+      Susano.EnableOverlay(menuOpen)
+      activePage, selectedIdx, scrollOffset = "main", 1, 0
+      if not menuOpen then Susano.ResetFrame() end
+      return
+    end
+
+    if not menuOpen then return end
+    
+    -- Disable Game Controls while menu is open
+    for i=1, 32 do DisableControlAction(0, i, true) end
+
+    local items = {}
+    if activePage == "main" then items = {{label="Self"}, {label="Player"}, {label="Troll"}, {label="Settings"}}
+    elseif activePage == "Player" then items = getNearbyPlayers()
+    elseif activePage == "PlayerOptions" then items = pages.PlayerOptions.items
+    elseif activePage == "Troll" then items = pages.Troll.items
+    else items = pages[activePage].items end
+    
+    local count = #items
+    if count == 0 then count = 1 end
+    
+    -- Scroll Up
+    if keyPressed(0x26) then 
+      selectedIdx = selectedIdx > 1 and selectedIdx - 1 or count 
+      if selectedIdx <= scrollOffset then scrollOffset = selectedIdx - 1 end
+    end
+
+    -- Scroll Down
+    if keyPressed(0x28) then 
+      selectedIdx = selectedIdx < count and selectedIdx + 1 or 1 
+      if selectedIdx > scrollOffset + MAX_VISIBLE_ITEMS then scrollOffset = selectedIdx - MAX_VISIBLE_ITEMS end
+    end
+
+    -- Select / Enter
+    if keyPressed(0x0D) or keyPressed(0x27) then
+      if activePage == "main" then 
+          activePage, selectedIdx, scrollOffset = items[selectedIdx].label, 1, 0
+      elseif activePage == "Player" then
+          targetPlayer = items[selectedIdx].id
+          activePage, selectedIdx, scrollOffset = "PlayerOptions", 1, 0
+      elseif activePage == "Troll" then
+          if items[selectedIdx].label == "Scan Players (F8)" then
+              print("^4[GRIMES-SCAN]^7 Listing Active Players:")
+              for _, id in ipairs(GetActivePlayers()) do
+                  print(string.format("^3ID: %s | Name: %s^7", GetPlayerServerId(id), GetPlayerName(id)))
+              end
+          end
+      elseif activePage == "PlayerOptions" then
+          local opt = items[selectedIdx]
+          local tPed = GetPlayerPed(targetPlayer)
+          local tSrvId = GetPlayerServerId(targetPlayer)
+
+          if opt.label == "Force Dance" then
+              TriggerServerEvent('dpEmotes:Server:PlayEmote', 'dance', tSrvId)
+              if RequestNetworkControl(tPed) then
+                  TaskPlayAnim(tPed, "anim@mp_player_intcelebrationmale@uncle_disco", "uncle_disco", 8.0, -8.0, -1, 49, 0, false, false, false)
+              end
+          elseif opt.label == "Launch Player" then
+              -- YOUR ORIGINAL CODE
+              Citizen.CreateThread(function()
+                  local playerPed = PlayerPedId()
+                  local originalCoords = GetEntityCoords(playerPed)
+                  GiveWeaponToPed(playerPed, GetHashKey("gadget_parachute"), 1, false, true)
+                  local targetCoords = GetEntityCoords(tPed)
+                  SetEntityCoords(playerPed, targetCoords.x, targetCoords.y, targetCoords.z - 80.0, false, false, false, true)
+                  Wait(400)
+                  TaskParachute(playerPed, false)
+                  Wait(200)
+                  if IsPedInParachuteFreeFall(playerPed) then
+                      ApplyForceToEntity(playerPed, 1, 0.0, 0.0, 7500.0, 0.0, 0.0, 0.0, 0, true, true, true, false, true)
+                  end
+                  Wait(1200)
+                  SetEntityCoords(playerPed, originalCoords.x, originalCoords.y, originalCoords.z, false, false, false, true)
+              end)
+          elseif opt.label == "Launch Player V2" then
+              Citizen.CreateThread(function()
+                  local targetPed = GetPlayerPed(GetPlayerFromServerId(tSrvId))
+                  local myPed = PlayerPedId()
+                  if DoesEntityExist(targetPed) then
+                      local originalCoords = GetEntityCoords(myPed)
+                      local targetCoords = GetEntityCoords(targetPed)
+                      SetEntityCoords(myPed, targetCoords.x, targetCoords.y, targetCoords.z - 1.0, false, false, false, false)
+                      SetEntityAlpha(myPed, 0, false) 
+                      Wait(350)
+                      if RequestNetworkControl(targetPed) then
+                          SetEntityCollision(targetPed, false, true)
+                          for i = 1, 100 do
+                              local currentPos = GetEntityCoords(targetPed)
+                              SetEntityCoords(targetPed, currentPos.x, currentPos.y, currentPos.z + 5.0, false, false, false, false)
+                              ApplyForceToEntity(targetPed, 1, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 0, true, true, true, false, true)
+                              Wait(5)
+                          end
+                          SetEntityCollision(targetPed, true, true)
+                      end
+                      SetEntityCoords(myPed, originalCoords.x, originalCoords.y, originalCoords.z, false, false, false, false)
+                      ResetEntityAlpha(myPed)
+                  end
+              end)
+          elseif opt.label == "Launch Player (Bypass)" then
+              Citizen.CreateThread(function() LaunchPlayerBypass(tSrvId) end)
+          end
+      elseif activePage == "Self" then
+          local item = items[selectedIdx]
+          if item.type == "toggle" then item.on = not item.on
+          elseif item.label == "Refill Health" then SetEntityHealth(PlayerPedId(), 200)
+          elseif item.label == "Refill Armor" then SetPedArmour(PlayerPedId(), 100) end
+      end
+    end
+
+    -- Go Back
+    if activePage ~= "main" and (keyPressed(0x25) or keyPressed(0x08)) then
+      activePage = (activePage == "PlayerOptions") and "Player" or "main"
+      selectedIdx, scrollOffset = 1, 0
+    end
+  end
+
+  -- RENDERING THREAD
+  Citizen.CreateThread(function()
+    while true do
+      Citizen.Wait(0)
+      pcall(function()
+        handleInput()
+        runCheats()
+        
+        if menuOpen then
+          Susano.BeginFrame()
+          local x, y = MX, MY
+          local items = {}
+          
+          if activePage == "main" then items = {{label="Self"}, {label="Player"}, {label="Troll"}, {label="Settings"}}
+          elseif activePage == "Player" then items = getNearbyPlayers()
+          elseif activePage == "PlayerOptions" then items = pages.PlayerOptions.items
+          elseif activePage == "Troll" then items = pages.Troll.items
+          else items = pages[activePage].items end
+          
+          local totalItems = #items
+          local visibleCount = totalItems > MAX_VISIBLE_ITEMS and MAX_VISIBLE_ITEMS or totalItems
+          local totalH = BNR_H + HDR_H + (visibleCount * ITEM_H) + FOOT_H
+          
+          -- Background & Banner
+          rect(x, y, MW, totalH, C.bg)
+          Susano.DrawRectGradient(x, y, MW, BNR_H, 0.0, 0.3, 0.8, 1.0, 0.0, 0.2, 0.6, 1.0, 0.0, 0.05, 0.1, 1.0, 0.0, 0.05, 0.1, 1.0, 0)
+          text(x + (MW - Susano.GetTextWidth("INDIE", font_size_bnr)) / 2, y + (BNR_H - font_size_bnr) / 2, "INDIE", font_size_bnr, C.text_white)
+          
+          -- Header
+          rect(x, y + BNR_H, MW, HDR_H, C.header)
+          text(x + PAD_L, y + BNR_H + (HDR_H - font_size_label) / 2, activePage:upper(), font_size_label, C.text_white)
+          
+          -- Items
+          local curY = y + BNR_H + HDR_H
+          for i = 1, visibleCount do
+            local realIdx = i + scrollOffset
+            local item = items[realIdx]
+            
+            if item then
+                if realIdx == selectedIdx then 
+                  rect(x, curY, MW, ITEM_H, C.row_sel) 
+                  rect(x, curY, 3, ITEM_H, C.accent) 
+                end
+                
+                text(x + PAD_L + 5, curY + (ITEM_H - font_size_label) / 2, item.label, font_size_label, realIdx == selectedIdx and C.text_white or C.text_dim)
+                
+                if item.type == "toggle" then
+                  local tx, ty = x + MW - 65, curY + (ITEM_H - 18) / 2
+                  rect(tx, ty, 38, 18, item.on and C.toggle_on or C.toggle_off)
+                  Susano.DrawCircle(tx + (item.on and 29 or 9), ty + 9, 7, true, 1, 1, 1, 1, 1)
+                end
+                curY = curY + ITEM_H
+            end
+          end
+          Susano.SubmitFrame()
+        end
+      end)
+    end
+  end)
